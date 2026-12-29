@@ -52,7 +52,7 @@ Claude Desktop / Cursor:
 
 ### Android app
 
-Install the APK from the GitHub release (or `https://<your-worker>/app.apk`), open it and enter your server address and access key. Any TeleDrive server works — there is nothing to change in the app. Build it yourself without Gradle:
+Install the APK from [`dist/`](dist/) / the project page (or `https://<your-worker>/app.apk`), open it and enter your server address and access key. Any TeleDrive server works — there is nothing to change in the app. Build it yourself without Gradle:
 
 ```bash
 # needs: JDK 17+, aapt, zipalign, apksigner, android.jar (API 33 for aapt, API 35 for javac), d8.jar
