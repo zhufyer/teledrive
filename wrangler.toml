@@ -1,0 +1,14 @@
+name = "tg-drive-mcp"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+
+# Custom domain (workers.dev also works on most accounts)
+# routes = [{ pattern = "drive.example.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tg-drive"
+database_id = "REPLACE_WITH_YOUR_D1_ID"
+
+# Secret (never commit):  npx wrangler secret put AUTH_KEY
+# Optional instead of /setup:  npx wrangler secret put BOT_TOKEN  and  CHANNEL_ID

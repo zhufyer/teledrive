@@ -1,0 +1,8 @@
+.authkey
+.kspass
+*.jks
+d1.json
+android/build/
+node_modules/
+.wrangler/
+.dev.vars
