@@ -1,19 +1,23 @@
-name = "tg-drive-mcp"
+# Easiest: run ./install-worker.sh — it writes this file for you.
+name = "teledrive"
 main = "worker.js"
 compatibility_date = "2025-09-01"
 
-# Two custom domains: one for the web app + MCP, one for download/upload links and REST.
-# Edit DL_ORIGIN and BOTAPI at the top of worker.js to match your hosts.
+# Custom domains (zones in your Cloudflare account). One for the web app + MCP,
+# one for download/upload links (recommended for AI agents).
 # routes = [
 #   { pattern = "drive.example.com", custom_domain = true },
 #   { pattern = "dl.example.com",    custom_domain = true },
 # ]
 
+[vars]
+# APP_ORIGIN = "https://drive.example.com"   # default: the host the request came in on
+# DL_ORIGIN  = "https://dl.example.com"      # default: APP_ORIGIN
+BOTAPI_URL = "https://botapi.example.com"     # your server from install-server.sh (Cloudflare Tunnel hostname)
+
 [[d1_databases]]
 binding = "DB"
-database_name = "tg-drive"
+database_name = "teledrive-db"
 database_id = "REPLACE_WITH_YOUR_D1_ID"
 
-# Secrets (never commit):
-#   npx wrangler secret put AUTH_KEY
-# Optional instead of /setup:  BOT_TOKEN and CHANNEL_ID
+# Secret (never commit):  npx wrangler secret put AUTH_KEY

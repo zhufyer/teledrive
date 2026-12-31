@@ -7,17 +7,17 @@ Every file is kept as ONE Telegram document (up to 2000 MB each; larger files ar
 
 | Host | Use |
 |---|---|
-| `https://tgdrive.staffwind.ir` | Web app and MCP endpoint |
-| `https://tgdl.staffwind.ir` | Download / upload links and the REST API (use this one from agents and scripts) |
+| `https://drive.example.com` | Web app and MCP endpoint |
+| `https://dl.example.com` | Download / upload links and the REST API (use this one from agents and scripts) |
 
-- MCP endpoint: `https://tgdrive.staffwind.ir/v1/MCP/<KEY>` (streamable HTTP, JSON-RPC). Call the `help` tool to get this guide.
+- MCP endpoint: `https://drive.example.com/v1/MCP/<KEY>` (streamable HTTP, JSON-RPC). Call the `help` tool to get this guide.
 - REST auth: header `x-key: <KEY>` (or `Authorization: Bearer <KEY>`, or `?key=<KEY>`).
 - Download and upload links are signed, valid 24 h, and need **no key**.
-- If your platform binds the key to `tgdrive.staffwind.ir`, call the REST API on `tgdl.staffwind.ir` instead — it is the same service.
+- If your platform binds the key to `drive.example.com`, call the REST API on `dl.example.com` instead — it is the same service.
 
 ## Quick map
 
-| Task | MCP tool | REST (on tgdl.staffwind.ir) |
+| Task | MCP tool | REST (on dl.example.com) |
 |---|---|---|
 | List files | `list_files {folder?, query?, limit?}` | `GET /api/files?folder=/X&q=name&limit=200` (`exact=1` = this folder only) |
 | List folders | `list_folders {}` | `GET /api/folders` |
@@ -43,21 +43,21 @@ Folders are plain paths like `/Photos/2026`. They are created automatically when
 
 ### Download
 ```bash
-URL=$(curl -s -H "x-key: $KEY" https://tgdl.staffwind.ir/api/files/<id> | jq -r .download_url)
+URL=$(curl -s -H "x-key: $KEY" https://dl.example.com/api/files/<id> | jq -r .download_url)
 curl -L -o "file.zip" "$URL"          # resume with: curl -L -C - -o "file.zip" "$URL"
 ```
 Range requests are supported (`Range: bytes=0-1023`). The response always has `content-length`; check the saved size against `size` from `get_file`.
 
 ### Upload (single request, up to 95 MB)
 ```bash
-UP=$(curl -s -X POST -H "x-key: $KEY" -H 'content-type: application/json' https://tgdl.staffwind.ir/api/upload-link \
+UP=$(curl -s -X POST -H "x-key: $KEY" -H 'content-type: application/json' https://dl.example.com/api/upload-link \
       -d '{"name":"report.pdf","folder":"/Docs"}' | jq -r .upload_url)    # or MCP create_upload_link
 curl -T "./report.pdf" "$UP"              # PUT the raw bytes; returns the file JSON
 ```
 
 ### Upload any size (chunked, up to 2000 MB per stored piece)
 ```bash
-H="x-key: $KEY"; B=https://tgdl.staffwind.ir
+H="x-key: $KEY"; B=https://dl.example.com
 R=$(curl -s -H "$H" -H 'content-type: application/json' $B/api/files \
      -d '{"name":"big.iso","folder":"/ISO","size":'$(stat -c%s big.iso)'}')
 ID=$(echo $R | jq -r .id); CS=$(echo $R | jq -r .chunkSize)     # chunkSize = 32 MB
@@ -80,4 +80,4 @@ curl -s -X DELETE -H "$H" $B/api/files/<id>
 - Use `get_file` right before downloading; links expire after 24 h.
 - `delete_file` is permanent (removes the Telegram messages too). Confirm with the user first.
 - Errors come back as JSON `{"error": "..."}` with an HTTP status; a `guide` field points here.
-- Plain-text copy of this guide: `https://tgdl.staffwind.ir/agent-guide`
+- Plain-text copy of this guide: `https://dl.example.com/agent-guide`

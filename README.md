@@ -32,25 +32,30 @@ web / Android / MCP ──► Worker tg-drive-mcp ──► D1 (files, chunks, f
 |---|---|
 | `worker.js` | the Cloudflare Worker (single file, deploy as is; UI, joiner and agent guide are embedded) |
 | `ui.html`, `tools/joiner.html` | readable copies of the embedded pages |
+| `install-server.sh`, `install-worker.sh` | installers |
 | `schema.sql` | D1 schema |
 | `server/` | Linux server scripts + setup guide |
 | `android/` | native Android app source + `build.sh` (no Gradle) |
 | `dist/` | built APK + SHA256 |
 | `AGENTS.md` | guide for AI agents (REST + MCP) |
 
-## Deploy your own
+## Install
 
-1. **Telegram**: create a bot with @BotFather, a private channel, add the bot as admin (post + delete).
-2. **Cloudflare**:
-   ```bash
-   npx wrangler d1 create tg-drive                      # put the id in wrangler.toml
-   npx wrangler d1 execute tg-drive --remote --file schema.sql
-   npx wrangler secret put AUTH_KEY                     # long random string = your access key
-   npx wrangler deploy
-   ```
-   Edit `DL_ORIGIN` (download host) and `BOTAPI` (your server, or `https://api.telegram.org`) at the top of `worker.js`.
-3. Open `https://<your-host>/setup`, enter the access key and bot token.
-4. Optional, for 2000 MB files: set up the Linux server — see [`server/README.md`](server/README.md).
+Download `teledrive-2.1.0.tar.gz` from the release (or clone this repo) and extract it. Two scripts set everything up:
+
+**1. Linux server** (Ubuntu/Debian VPS, 1 GB RAM is enough, no open ports needed)
+```bash
+sudo bash install-server.sh
+```
+It asks for your Telegram `api_id` / `api_hash` (my.telegram.org), a Cloudflare Tunnel token and your bot token, builds and starts the local Bot API, nginx, `stage.py` and the cleanup job (systemd, or tmux in containers). Then add a public hostname in the tunnel → `http://127.0.0.1:8081`.
+
+**2. Cloudflare Worker** (from any computer with Node.js 18+)
+```bash
+bash install-worker.sh
+```
+It signs you in to Cloudflare, creates the D1 database and tables, writes `wrangler.toml`, sets a random access key and deploys. Then open `https://<your-domain>/setup` once to enter the bot token (create the bot with @BotFather, make a private channel and add the bot as admin).
+
+Settings live in Worker variables, so nothing in the code points to a specific server: `APP_ORIGIN`, `DL_ORIGIN`, `BOTAPI_URL` (see `wrangler.toml`). Manual setup: [`server/README.md`](server/README.md).
 
 ### MCP
 ```
@@ -79,7 +84,9 @@ SDK=/path/to/sdk KS_PASS=yourpassword ./android/build.sh
 - **حذف با دو تأیید** و ویرایش مشخصات (نام، پوشه، نوع، توضیحات).
 - **اپ اندروید 2.1.0** (بومی): همهٔ قابلیت‌های بالا؛ روی نسخهٔ 2.0.x آپدیت می‌شود.
 
-راه‌اندازی سرور: [`server/README.md`](server/README.md) · راهنمای ایجنت‌ها: [`AGENTS.md`](AGENTS.md)
+**نصب:** روی سرور لینوکسی `sudo bash install-server.sh` و بعد روی هر کامپیوتری با Node.js دستور `bash install-worker.sh`. هیچ آدرس ثابتی داخل کد نیست؛ همه از تنظیمات Worker خوانده می‌شود.
+
+راه‌اندازی دستی سرور: [`server/README.md`](server/README.md) · راهنمای ایجنت‌ها: [`AGENTS.md`](AGENTS.md)
 
 ## License
 MIT

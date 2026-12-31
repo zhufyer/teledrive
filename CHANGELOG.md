@@ -2,6 +2,11 @@
 
 ## 2.1.0 — 2026-12-31
 
+**Installers — new**
+- `install-server.sh`: one command sets up the Linux server (local Bot API, nginx, stage.py, cleanup, Cloudflare Tunnel; systemd or tmux).
+- `install-worker.sh`: creates D1 + tables, writes wrangler.toml, sets the access key, deploys.
+- No hard-coded hosts: the Worker reads `APP_ORIGIN`, `DL_ORIGIN`, `BOTAPI_URL` from its variables; the agent guide fills in your own hosts.
+
 **Server (Linux) — new**
 - Local `telegram-bot-api` behind Cloudflare Tunnel: up to **2000 MB per stored file** (was 19 MB parts).
 - `stage.py`: uploads are joined on the server and stored as ONE Telegram document; `upload_from_url` runs on the server (up to 8 GB, split into 2000 MB pieces); old multi-part files can be merged.

@@ -38,4 +38,4 @@ echo '/opt/tgapi/start.sh >/dev/null 2>&1' >> ~/.bashrc && /opt/tgapi/start.sh
 ```
 
 Before using the bot with a local server, call `https://api.telegram.org/bot<TOKEN>/logOut` once.
-Then set `BOTAPI` at the top of `worker.js` to your tunnel host and redeploy.
+Then set the Worker variable `BOTAPI_URL` to your tunnel host (install-worker.sh asks for it).
