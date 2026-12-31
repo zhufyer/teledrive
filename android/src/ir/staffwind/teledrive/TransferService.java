@@ -7,8 +7,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ServiceInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -17,235 +17,322 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/** Native uploads, downloads and offline part joining, in a foreground service with progress notifications. */
 public class TransferService extends Service {
-    static final String ACT_UPLOAD = "up", ACT_DOWNLOAD = "down";
+    public static final String ACTION_DONE = "ir.staffwind.teledrive.DONE";
     static final String CH = "transfers", CH_DONE = "done";
-    private final ExecutorService pool = Executors.newSingleThreadExecutor();
-    private final AtomicInteger pending = new AtomicInteger();
+    static final AtomicInteger IDS = new AtomicInteger(100);
+    private final ExecutorService exec = Executors.newSingleThreadExecutor();
+    private final AtomicInteger running = new AtomicInteger();
     private NotificationManager nm;
     private PowerManager.WakeLock wl;
-    private static int nextId = 100;
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(new NotificationChannel(CH, tr("انتقال فایل", "Transfers"), NotificationManager.IMPORTANCE_LOW));
-            nm.createNotificationChannel(new NotificationChannel(CH_DONE, tr("پایان انتقال", "Finished transfers"), NotificationManager.IMPORTANCE_DEFAULT));
+    public static void upload(Context c, ArrayList<Uri> uris, String folder) {
+        Intent i = new Intent(c, TransferService.class).putExtra("op", "up").putParcelableArrayListExtra("uris", uris).putExtra("folder", folder);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        start(c, i);
+    }
+
+    public static void download(Context c, JSONObject f) {
+        start(c, new Intent(c, TransferService.class).putExtra("op", "dl").putExtra("file", f.toString()));
+    }
+
+    public static void join(Context c, ArrayList<Uri> uris) {
+        Intent i = new Intent(c, TransferService.class).putExtra("op", "join").putParcelableArrayListExtra("uris", uris);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        start(c, i);
+    }
+
+    static void start(Context c, Intent i) {
+        ArrayList<Uri> l = i.getParcelableArrayListExtra("uris");
+        if (l != null && !l.isEmpty()) {
+            android.content.ClipData cd = android.content.ClipData.newRawUri("uris", l.get(0));
+            for (int k = 1; k < l.size(); k++) cd.addItem(new android.content.ClipData.Item(l.get(k)));
+            i.setClipData(cd);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }
-        wl = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "teledrive:transfer");
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
-    private Notification.Builder nb(String ch) {
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, ch) : new Notification.Builder(this);
-        Intent open = new Intent(this, MainActivity.class);
-        b.setSmallIcon(R.drawable.ic_stat).setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE));
-        return b;
+    @Override public void onCreate() {
+        super.onCreate();
+        nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new NotificationChannel(CH, T.t(this, "انتقال فایل", "Transfers"), NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CH_DONE, T.t(this, "پایان انتقال", "Finished"), NotificationManager.IMPORTANCE_DEFAULT));
+        }
+        wl = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "teledrive:transfer");
     }
 
-    private void fg(String title) {
-        Notification n = nb(CH).setContentTitle(title).setProgress(100, 0, true).setOngoing(true).build();
-        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        else startForeground(1, n);
-    }
-
-    @Override
-    public int onStartCommand(Intent in, int flags, int startId) {
-        if (in == null) { stopSelf(); return START_NOT_STICKY; }
-        fg(tr("در حال آماده‌سازی…", "Preparing…"));
-        pending.incrementAndGet();
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        Notification fg = builder(CH).setContentTitle("TeleDrive").setContentText(T.t(this, "در صف…", "Queued…")).setProgress(0, 0, true).build();
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, fg, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(1, fg);
+        if (intent == null) { maybeStop(); return START_NOT_STICKY; }
+        running.incrementAndGet();
         if (!wl.isHeld()) wl.acquire(6 * 60 * 60 * 1000L);
-        final Intent i = in;
-        pool.execute(() -> {
+        exec.execute(() -> {
             try {
-                if (ACT_UPLOAD.equals(i.getAction())) {
-                    ArrayList<Uri> uris = i.getParcelableArrayListExtra("uris");
-                    String folder = i.getStringExtra("folder");
-                    if (uris != null) for (Uri u : uris) upload(u, folder);
-                } else if (ACT_DOWNLOAD.equals(i.getAction())) {
-                    download(i.getStringExtra("id"), i.getStringExtra("name"), i.getIntExtra("chunks", 1), i.getLongExtra("size", 0), i.getStringExtra("mime"));
+                String op = intent.getStringExtra("op");
+                if ("up".equals(op)) {
+                    ArrayList<Uri> uris = intent.getParcelableArrayListExtra("uris");
+                    for (Uri u : uris) doUpload(u, intent.getStringExtra("folder"));
+                } else if ("dl".equals(op)) {
+                    doDownload(new JSONObject(intent.getStringExtra("file")));
+                } else if ("join".equals(op)) {
+                    doJoin(intent.getParcelableArrayListExtra("uris"));
                 }
+            } catch (Exception e) {
+                notifyDone(T.t(this, "خطا", "Error"), String.valueOf(e.getMessage()), null, null);
             } finally {
-                if (pending.decrementAndGet() == 0) {
-                    if (wl.isHeld()) wl.release();
-                    if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE); else stopForeground(true);
-                    stopSelf();
-                }
+                running.decrementAndGet();
+                maybeStop();
             }
         });
         return START_NOT_STICKY;
     }
 
-    private String tr(String fa, String en) { return MainActivity.tr(this, fa, en); }
-
-    private String key() { return MainActivity.prefs(this).getString("key", ""); }
-
-    private void progress(String title, long done, long total) {
-        int p = total > 0 ? (int) (done * 100 / total) : 0;
-        nm.notify(1, nb(CH).setContentTitle(title).setContentText(p + "% · " + fmt(done) + " / " + fmt(total)).setProgress(100, p, false).setOngoing(true).build());
-    }
-
-    private void finished(String title, String text) {
-        nm.notify(nextId++, nb(CH_DONE).setContentTitle(title).setContentText(text).setAutoCancel(true).build());
-        MainActivity.notifyDone();
-    }
-
-    static String fmt(long b) {
-        String[] u = {"B", "KB", "MB", "GB", "TB"};
-        double v = b; int i = 0;
-        while (v >= 1024 && i < 4) { v /= 1024; i++; }
-        return i == 0 ? (b + " B") : String.format(java.util.Locale.US, "%.1f %s", v, u[i]);
-    }
-
-    // ---------------- HTTP ----------------
-    private HttpURLConnection open(String method, String path) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(MainActivity.server(this) + path).openConnection();
-        c.setRequestMethod(method);
-        c.setRequestProperty("x-key", key());
-        c.setConnectTimeout(20000);
-        c.setReadTimeout(120000);
-        return c;
-    }
-
-    private String readAll(InputStream is) throws IOException {
-        ByteArrayOutputStream o = new ByteArrayOutputStream();
-        byte[] b = new byte[8192]; int n;
-        while ((n = is.read(b)) > 0) o.write(b, 0, n);
-        return o.toString("UTF-8");
-    }
-
-    private JSONObject call(String method, String path, String json, byte[] body, int len) throws Exception {
-        HttpURLConnection c = open(method, path);
-        if (json != null) {
-            byte[] d = json.getBytes("UTF-8");
-            c.setDoOutput(true);
-            c.setRequestProperty("content-type", "application/json");
-            c.setFixedLengthStreamingMode(d.length);
-            try (OutputStream o = c.getOutputStream()) { o.write(d); }
-        } else if (body != null) {
-            c.setDoOutput(true);
-            c.setRequestProperty("content-type", "application/octet-stream");
-            c.setFixedLengthStreamingMode(len);
-            try (OutputStream o = c.getOutputStream()) { o.write(body, 0, len); }
+    private void maybeStop() {
+        if (running.get() <= 0) {
+            if (wl.isHeld()) wl.release();
+            stopForeground(true);
+            stopSelf();
         }
-        int code = c.getResponseCode();
-        String r = readAll(code < 400 ? c.getInputStream() : c.getErrorStream());
-        c.disconnect();
-        JSONObject j = new JSONObject(r.isEmpty() ? "{}" : r);
-        if (code >= 400) throw new IOException(j.optString("error", "HTTP " + code));
-        return j;
     }
 
-    // ---------------- upload ----------------
-    private void upload(Uri u, String folder) {
+    @SuppressWarnings("deprecation")
+    Notification.Builder builder(String ch) {
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, ch) : new Notification.Builder(this);
+        return b.setSmallIcon(R.drawable.ic_stat).setOnlyAlertOnce(true);
+    }
+
+    void progress(String title, long done, long total) {
+        int pct = total > 0 ? (int) (done * 100 / total) : 0;
+        nm.notify(1, builder(CH).setContentTitle(title).setContentText(pct + "% · " + Api.human(done) + " / " + Api.human(total))
+                .setProgress(100, pct, total <= 0).setOngoing(true).build());
+    }
+
+    void notifyDone(String title, String text, Uri open, String mime) {
+        Notification.Builder b = builder(CH_DONE).setContentTitle(title).setContentText(text).setAutoCancel(true);
+        if (open != null) {
+            Intent v = new Intent(Intent.ACTION_VIEW).setDataAndType(open, mime == null ? "*/*" : mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            b.setContentIntent(PendingIntent.getActivity(this, IDS.incrementAndGet(), v, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        }
+        nm.notify(IDS.incrementAndGet(), b.build());
+        sendBroadcast(new Intent(ACTION_DONE).setPackage(getPackageName()).putExtra("title", title).putExtra("text", text)
+                .putExtra("uri", open == null ? null : open.toString()).putExtra("mime", mime));
+    }
+
+    // ---------- upload ----------
+    void doUpload(Uri uri, String folder) throws Exception {
+        Api api = Api.load(this);
+        if (api == null) throw new Exception(T.t(this, "به سرور وصل نیستید", "Not connected"));
         ContentResolver cr = getContentResolver();
-        String name = "file"; long size = -1;
-        try (Cursor cur = cr.query(u, null, null, null, null)) {
-            if (cur != null && cur.moveToFirst()) {
-                int ni = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME), si = cur.getColumnIndex(OpenableColumns.SIZE);
-                if (ni >= 0 && cur.getString(ni) != null) name = cur.getString(ni);
-                if (si >= 0 && !cur.isNull(si)) size = cur.getLong(si);
-            }
-        } catch (Exception ignored) {}
-        String title = tr("آپلود ", "Uploading ") + name;
-        try {
-            String mime = cr.getType(u);
-            JSONObject req = new JSONObject();
-            req.put("name", name); req.put("folder", folder == null ? "/" : folder); req.put("size", Math.max(size, 0)); req.put("mime", mime == null ? "application/octet-stream" : mime);
-            JSONObject f = call("POST", "/api/files", req.toString(), null, 0);
-            String id = f.getString("id");
-            int cs = f.getInt("chunkSize");
-            byte[] buf = new byte[cs];
-            long done = 0; int idx = 0;
-            try (InputStream is = cr.openInputStream(u)) {
-                if (is == null) throw new IOException("cannot open file");
-                while (true) {
-                    int fill = 0, n;
-                    while (fill < cs && (n = is.read(buf, fill, cs - fill)) > 0) fill += n;
-                    if (fill == 0 && idx > 0) break;
-                    for (int t = 0; ; t++) {
-                        try { call("PUT", "/api/files/" + id + "/chunks/" + idx, null, buf, fill); break; }
-                        catch (Exception e) { if (t >= 4) throw e; Thread.sleep(2000L * (t + 1)); }
+        String name = displayName(uri);
+        long size = size(uri);
+        String mime = cr.getType(uri);
+        if (mime == null) mime = "application/octet-stream";
+        JSONObject f = api.create(name, folder == null ? "/" : folder, size, mime);
+        String id = f.getString("id");
+        int chunk = f.optInt("chunkSize", Api.CHUNK);
+        byte[] buf = new byte[chunk];
+        long done = 0;
+        int idx = 0;
+        String title = T.t(this, "آپلود: ", "Uploading: ") + name;
+        progress(title, 0, size);
+        try (InputStream in = cr.openInputStream(uri)) {
+            while (true) {
+                int fill = 0, n;
+                while (fill < chunk && (n = in.read(buf, fill, chunk - fill)) > 0) fill += n;
+                if (fill == 0 && idx > 0) break;
+                for (int k = 0; ; k++) {
+                    try { api.putChunk(id, idx, buf, fill); break; } catch (Exception e) {
+                        if (k >= 4) throw e;
+                        Thread.sleep(2000L * (k + 1));
                     }
-                    idx++; done += fill;
-                    progress(title, done, size > 0 ? size : done);
-                    if (fill < cs) break;
+                }
+                idx++;
+                done += fill;
+                progress(title, done, size);
+                if (fill < chunk) break;
+            }
+        }
+        api.complete(id);
+        notifyDone(T.t(this, "آپلود شد", "Uploaded"), name + " · " + Api.human(done), null, null);
+    }
+
+    // ---------- download ----------
+    void doDownload(JSONObject f) throws Exception {
+        Api api = Api.load(this);
+        if (api == null) throw new Exception("not connected");
+        String id = f.getString("id"), name = f.getString("name");
+        int chunks = f.optInt("chunks", 1);
+        long size = f.optLong("size", 0);
+        String mime = mimeOf(name, f.optString("mime", null));
+        Out out = Out.create(this, name, mime);
+        String title = T.t(this, "دانلود: ", "Downloading: ") + name;
+        long done = 0;
+        byte[] buf = new byte[65536];
+        try (OutputStream os = out.stream) {
+            for (int i = 0; i < chunks; i++) {
+                for (int k = 0; ; k++) {
+                    long start = done;
+                    try {
+                        HttpURLConnection c = api.chunk(id, i);
+                        try (InputStream in = c.getInputStream()) {
+                            int n;
+                            while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); done += n; if ((done & 0xFFFFF) < 65536) progress(title, done, size); }
+                        }
+                        c.disconnect();
+                        break;
+                    } catch (Exception e) {
+                        if (k >= 3 || done != start) throw e; // only retry if nothing was written for this part
+                        Thread.sleep(2000L * (k + 1));
+                    }
                 }
             }
-            call("POST", "/api/files/" + id + "/complete", "{}", null, 0);
-            finished(tr("آپلود شد ✓", "Uploaded ✓"), name + " · " + fmt(done));
-        } catch (Exception e) {
-            finished(tr("خطا در آپلود", "Upload failed"), name + ": " + e.getMessage());
+        }
+        out.finish(this);
+        notifyDone(T.t(this, "دانلود شد", "Downloaded"), name + " · " + T.t(this, "برای باز کردن بزنید", "tap to open"), out.uri, mime);
+    }
+
+    // ---------- offline joiner ----------
+    static final Pattern P_TD = Pattern.compile("^(.*)\\.([0-9a-f]{16})\\.p(\\d{1,6})$", Pattern.CASE_INSENSITIVE);
+    static final Pattern P_NUM = Pattern.compile("^(.*)\\.(?:part)?(\\d{1,4})$", Pattern.CASE_INSENSITIVE);
+
+    void doJoin(List<Uri> uris) throws Exception {
+        Map<String, List<Object[]>> groups = new LinkedHashMap<>();
+        Map<String, String> names = new LinkedHashMap<>();
+        for (Uri u : uris) {
+            String dn = displayName(u);
+            Matcher m = P_TD.matcher(dn);
+            String key, orig;
+            int idx;
+            if (m.matches()) { orig = m.group(1); key = m.group(2).toLowerCase(); idx = Integer.parseInt(m.group(3)); }
+            else if ((m = P_NUM.matcher(dn)).matches()) { orig = m.group(1); key = "n:" + orig; idx = Integer.parseInt(m.group(2)); }
+            else throw new Exception(T.t(this, "نام پارت نامعتبر: ", "Not a part file: ") + dn);
+            names.put(key, orig);
+            List<Object[]> g = groups.get(key);
+            if (g == null) groups.put(key, g = new ArrayList<>());
+            g.add(new Object[]{idx, u});
+        }
+        for (Map.Entry<String, List<Object[]>> e : groups.entrySet()) {
+            List<Object[]> parts = e.getValue();
+            Collections.sort(parts, (a, b) -> Integer.compare((Integer) a[0], (Integer) b[0]));
+            int first = (Integer) parts.get(0)[0];
+            List<Integer> missing = new ArrayList<>();
+            for (int i = 0, want = first; i < parts.size(); i++, want++) {
+                int have = (Integer) parts.get(i)[0];
+                while (want < have) missing.add(want++);
+            }
+            if (first > 1) missing.add(0, 0);
+            String orig = names.get(e.getKey());
+            if (!missing.isEmpty()) {
+                notifyDone(T.t(this, "پارت‌ها ناقص است", "Parts missing"), orig + " · " + T.t(this, "کم است: ", "missing: ") + missing, null, null);
+                continue;
+            }
+            long total = 0;
+            for (Object[] p : parts) total += size((Uri) p[1]);
+            String mime = mimeOf(orig, null);
+            Out out = Out.create(this, orig, mime);
+            String title = T.t(this, "ساخت: ", "Joining: ") + orig;
+            long done = 0;
+            byte[] buf = new byte[262144];
+            try (OutputStream os = out.stream) {
+                for (Object[] p : parts) {
+                    try (InputStream in = getContentResolver().openInputStream((Uri) p[1])) {
+                        int n;
+                        while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); done += n; }
+                    }
+                    progress(title, done, total);
+                }
+            }
+            out.finish(this);
+            notifyDone(T.t(this, "فایل اصلی ساخته شد", "File rebuilt"), orig + " · " + Api.human(done), out.uri, mime);
         }
     }
 
-    // ---------------- download ----------------
-    private void download(String id, String name, int chunks, long size, String mime) {
-        String title = tr("دانلود ", "Downloading ") + name;
-        Uri item = null;
-        try {
-            OutputStream out;
+    // ---------- helpers ----------
+    String displayName(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignored) { }
+        String s = u.getLastPathSegment();
+        return s == null ? "file" : s.substring(s.lastIndexOf('/') + 1);
+    }
+
+    long size(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getLong(0);
+        } catch (Exception ignored) { }
+        return 0;
+    }
+
+    static String mimeOf(String name, String given) {
+        if (given != null && !given.isEmpty() && !given.startsWith("application/octet")) return given.split(";")[0];
+        int d = name.lastIndexOf('.');
+        String m = d < 0 ? null : MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(d + 1).toLowerCase());
+        return m == null ? "application/octet-stream" : m;
+    }
+
+    /** Output file in Download/TeleDrive (MediaStore on Android 10+, plain file before). */
+    static final class Out {
+        OutputStream stream;
+        Uri uri;
+
+        static Out create(Context c, String name, String mime) throws Exception {
+            Out o = new Out();
+            String safe = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_");
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
-                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                if (mime != null && !mime.isEmpty()) v.put(MediaStore.Downloads.MIME_TYPE, mime.split(";")[0]);
+                v.put(MediaStore.Downloads.DISPLAY_NAME, safe);
+                v.put(MediaStore.Downloads.MIME_TYPE, mime);
                 v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TeleDrive");
                 v.put(MediaStore.Downloads.IS_PENDING, 1);
-                item = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                out = getContentResolver().openOutputStream(item);
+                o.uri = c.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (o.uri == null) throw new Exception("cannot create file");
+                o.stream = c.getContentResolver().openOutputStream(o.uri);
             } else {
+                @SuppressWarnings("deprecation")
                 File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TeleDrive");
                 dir.mkdirs();
-                out = new FileOutputStream(new File(dir, name));
+                File f = new File(dir, safe);
+                for (int i = 1; f.exists(); i++) f = new File(dir, i + "_" + safe);
+                o.stream = new FileOutputStream(f);
+                o.uri = Uri.fromFile(f);
             }
-            long done = 0;
-            byte[] b = new byte[64 * 1024];
-            try (OutputStream o = out) {
-                for (int i = 0; i < chunks; i++) {
-                    for (int t = 0; ; t++) {
-                        try {
-                            HttpURLConnection c = open("GET", "/api/files/" + URLEncoder.encode(id, "UTF-8") + "/chunks/" + i);
-                            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
-                            ByteArrayOutputStream part = new ByteArrayOutputStream();
-                            try (InputStream is = c.getInputStream()) { int n; while ((n = is.read(b)) > 0) part.write(b, 0, n); }
-                            c.disconnect();
-                            part.writeTo(o);
-                            done += part.size();
-                            break;
-                        } catch (Exception e) { if (t >= 4) throw e; Thread.sleep(2000L * (t + 1)); }
-                    }
-                    progress(title, done, size > 0 ? size : done);
-                }
-            }
-            if (item != null) {
+            return o;
+        }
+
+        void finish(Context c) {
+            if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Downloads.IS_PENDING, 0);
-                getContentResolver().update(item, v, null, null);
+                c.getContentResolver().update(uri, v, null, null);
             }
-            finished(tr("دانلود شد ✓", "Downloaded ✓"), name + " → Download/TeleDrive");
-        } catch (Exception e) {
-            if (item != null) try { getContentResolver().delete(item, null, null); } catch (Exception ignored) {}
-            finished(tr("خطا در دانلود", "Download failed"), name + ": " + e.getMessage());
         }
     }
 }

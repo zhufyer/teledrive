@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="ir.staffwind.teledrive" android:versionCode="2" android:versionName="1.1">
-    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+    package="ir.staffwind.teledrive" android:versionCode="7" android:versionName="2.1.0">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
@@ -9,9 +9,11 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
-        android:supportsRtl="true" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        android:supportsRtl="true" android:usesCleartextTraffic="false" android:requestLegacyExternalStorage="true"
+        android:theme="@style/App">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:windowSoftInputMode="adjustResize">
+            android:theme="@style/App"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -31,6 +33,13 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="teledrive" android:host="connect"/>
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="*" android:pathPrefix="/mcp/"/>
+                <data android:scheme="https" android:host="*" android:pathPrefix="/v1/MCP/"/>
             </intent-filter>
         </activity>
         <service android:name=".TransferService" android:exported="false" android:foregroundServiceType="dataSync"/>

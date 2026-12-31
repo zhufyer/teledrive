@@ -1,113 +1,85 @@
 # TeleDrive
 
-**Free personal cloud storage on Telegram, served by Cloudflare Workers — with a web app, an Android app, an MCP server for AI assistants, and an offline joiner.**
+**Personal cloud storage on Telegram — a Cloudflare Worker, an optional Linux server, a web app, a native Android app, an MCP server for AI assistants, and an offline joiner.**
 
-[فارسی](#فارسی) · Project page: https://dev.staffwind.ir/teledrive/
+[فارسی](#فارسی) · Project page: https://dev.staffwind.ir/teledrive/ · [Changelog](CHANGELOG.md) · Current version: **2.1.0**
 
-Files are stored as documents in a **private Telegram channel** through a bot. Large files are split into 19 MB parts (the Bot API download limit is 20 MB) and joined again on download. A small index lives in Cloudflare D1. Everything runs on free tiers: Cloudflare Workers Free + D1 Free + Telegram without Premium.
+Files are stored as documents in a **private Telegram channel** through a bot. A small index lives in Cloudflare D1.
+With the optional Linux server (local Telegram Bot API) every file is kept as **one Telegram document up to 2000 MB**; bigger files are stored as 2000 MB pieces and joined automatically on download.
 
 ## Features
 
-- **Web drive** — folders, search, upload any size (parallel 19 MB parts, retries), download with resume, 24‑hour signed share links, rename/move/delete. Light & dark, bilingual (فارسی / English), mobile first.
-- **Android app** (`android/`) — connects to **any** TeleDrive server (enter its address + access key, or tap the one-tap `teledrive://connect` link from the web app's Settings), native transfers in a foreground service with progress notifications, *Share → TeleDrive* from any app, downloads to `Download/TeleDrive`. ~54 KB APK, Android 7+.
-- **MCP server** (Streamable HTTP, JSON) — `list_files`, `list_folders`, `get_file`, `create_upload_link`, `save_text`, `read_text`, `update_file`, `delete_file`, `storage_stats`. Works with claude.ai custom connectors, Claude Desktop, Cursor.
-- **Offline joiner** (`tools/`) — rebuild original files from parts downloaded straight from Telegram: a single offline HTML page (`joiner.html`, also served at `/joiner`) and a Python CLI (`tgjoin.py`).
-- **Private** — one access key; download/upload links are HMAC‑signed and expire.
+- **Web drive** — folders (empty ones too), search, upload any size, download with resume, 24-hour signed links, edit details (name, folder, type, note), folder picker for moving, multi-select files + folders with an *Actions ▾* menu, two-step delete confirmation. Light & dark, فارسی / English, mobile first.
+- **Android app** (`android/`, native Java, ~93 KB, Android 7+) — paste the MCP link and it configures itself; background transfers with notifications; *Share → TeleDrive*; downloads to `Download/TeleDrive`; the same folders / picker / multi-select / edit details as the web app.
+- **Linux server** (`server/`) — local `telegram-bot-api` + nginx + `stage.py` + Cloudflare Tunnel: 2000 MB documents, server-side URL uploads, nothing cached longer than 20 minutes.
+- **MCP server** (Streamable HTTP) — `list_files`, `list_folders`, `get_file`, `create_upload_link`, `upload_from_url`, `save_text`, `read_text`, `update_file`, `move_files`, `create_folder`, `delete_folder`, `rename_folder`, `merge_parts`, `delete_file`, `storage_stats`, `help`.
+- **Agent guide** — [`AGENTS.md`](AGENTS.md), also served at `/agent-guide`.
+- **Offline joiner** (`tools/`) — rebuild files from parts downloaded straight from Telegram (`joiner.html`, `tgjoin.py`).
 
 ## How it works
 
 ```
-client ──► Worker (tg-drive-mcp) ──► Telegram Bot API ──► private channel (parts)
-              │
-              └──► D1: files(id, name, folder, size, chunks…), chunks(file_id, idx, tg_file_id, msg_id…)
+web / Android / MCP ──► Worker tg-drive-mcp ──► D1 (files, chunks, folders, config)
+                              │
+                              └──► Bot API ──► private Telegram channel
+                                   ├─ cloud api.telegram.org (19 MB parts), or
+                                   └─ your Linux server via Cloudflare Tunnel (2000 MB documents)  ← server/
 ```
 
-Part files are named `<original name>.<16-hex id>.p0000`, so they can be joined without the index.
+## Repository layout
 
-Free-plan limits handled: 10 ms CPU (no MTProto; Bot API + streaming only), 50 subrequests per request (very large single-request downloads are served as 206 partial ranges; the web/Android apps download part by part), 100 MB request body (uploads are sent in parts).
+| Path | What |
+|---|---|
+| `worker.js` | the Cloudflare Worker (single file, deploy as is; UI, joiner and agent guide are embedded) |
+| `ui.html`, `tools/joiner.html` | readable copies of the embedded pages |
+| `schema.sql` | D1 schema |
+| `server/` | Linux server scripts + setup guide |
+| `android/` | native Android app source + `build.sh` (no Gradle) |
+| `dist/` | built APK + SHA256 |
+| `AGENTS.md` | guide for AI agents (REST + MCP) |
 
 ## Deploy your own
 
-1. **Telegram**: create a bot with @BotFather, create a private channel, add the bot as admin (post + delete), post one message in the channel.
+1. **Telegram**: create a bot with @BotFather, a private channel, add the bot as admin (post + delete).
 2. **Cloudflare**:
    ```bash
-   npx wrangler d1 create tg-drive          # put the id in wrangler.toml
-   npx wrangler secret put AUTH_KEY         # a long random string — your access key
+   npx wrangler d1 create tg-drive                      # put the id in wrangler.toml
+   npx wrangler d1 execute tg-drive --remote --file schema.sql
+   npx wrangler secret put AUTH_KEY                     # long random string = your access key
    npx wrangler deploy
    ```
-3. Open `https://<your-worker>/setup`, enter the access key and the bot token. The channel is detected automatically (or set `CHANNEL_ID` as a secret / forward a channel message to the bot).
-4. Open `https://<your-worker>/` and sign in with the access key.
-
-> If `workers.dev` returns error 1101 on your account, attach a custom domain (Workers → Settings → Domains & Routes).
+   Edit `DL_ORIGIN` (download host) and `BOTAPI` (your server, or `https://api.telegram.org`) at the top of `worker.js`.
+3. Open `https://<your-host>/setup`, enter the access key and bot token.
+4. Optional, for 2000 MB files: set up the Linux server — see [`server/README.md`](server/README.md).
 
 ### MCP
-
 ```
-https://<your-worker>/mcp/<AUTH_KEY>
-```
-Claude Desktop / Cursor:
-```json
-{ "mcpServers": { "teledrive": { "command": "npx", "args": ["mcp-remote", "https://<your-worker>/mcp/<AUTH_KEY>"] } } }
+https://<your-host>/v1/MCP/<AUTH_KEY>      (also /mcp/<AUTH_KEY>)
 ```
 
 ### Android app
-
-Install the APK from [`dist/`](dist/) / the project page (or `https://<your-worker>/app.apk`), open it and enter your server address and access key. Any TeleDrive server works — there is nothing to change in the app. Build it yourself without Gradle:
-
+Install [`dist/TeleDrive-2.1.0.apk`](dist/) (or `https://<your-host>/app.apk`), paste your MCP link. Build:
 ```bash
-# needs: JDK 17+, aapt, zipalign, apksigner, android.jar (API 33 for aapt, API 35 for javac), d8.jar
-KS_PASS=yourpassword ./android/build.sh
+# JDK 17, android.jar (API 35), build-tools 35 (d8.jar, apksigner.jar), aapt2 + zipalign
+SDK=/path/to/sdk KS_PASS=yourpassword ./android/build.sh
 ```
-
-The worker serves the published APK at `/app.apk` (config key `apk_file_id` in D1 points to a file in the drive).
-
-### Offline joiner
-
-```bash
-python3 tools/tgjoin.py ~/Downloads/Telegram\ Desktop -o restored/
-```
-or open `tools/joiner.html` in any browser (works offline, also on phones).
-
-### Development
-
-`ui.html` and `tools/joiner.html` are embedded into `worker.js`. After editing them run:
-```bash
-python3 scripts/embed.py
-```
-
-## API (for the web/Android apps)
-
-All `/api/*` calls need header `x-key: <AUTH_KEY>`.
-
-| Method | Path | |
-|---|---|---|
-| GET | `/api/files?folder=/x&exact=1&q=` | list |
-| POST | `/api/files` `{name, folder, size, mime}` | start upload → `{id, chunkSize}` |
-| PUT | `/api/files/:id/chunks/:idx` | upload one part (≤ 19 MB) |
-| POST | `/api/files/:id/complete` | finish |
-| GET | `/api/files/:id` | info + signed `download_url` |
-| GET | `/api/files/:id/chunks/:idx` | download one part |
-| PATCH | `/api/files/:id` `{name?, folder?}` | rename / move |
-| DELETE | `/api/files/:id` | delete (index + Telegram messages) |
-| GET | `/api/folders` | folders with counts |
-| PUT | `/up/<signed>` | single-request upload (≤ 95 MB) |
-| GET | `/dl/<signed>/<name>` | signed download with Range |
-
-## License
-
-MIT
 
 ---
 
 ## فارسی
 
-**TeleDrive**: فضای ابری شخصی و رایگان روی تلگرام، روی Cloudflare Workers.
+**TeleDrive** یک فضای ابری شخصی روی تلگرام است: فایل‌ها در یک کانال خصوصی تلگرام ذخیره می‌شوند و فهرستشان در Cloudflare D1.
 
-- فایل‌ها در یک **کانال خصوصی تلگرام** ذخیره می‌شوند؛ فایل‌های بزرگ به تکه‌های ۱۹ مگابایتی تقسیم و هنگام دانلود دوباره یکی می‌شوند.
-- **وب‌اپ** دوزبانه (فارسی/انگلیسی) با پوشه‌بندی، جستجو، لینک اشتراک موقت و حالت شب.
-- **اپ اندروید** که به هر سرور TeleDrive وصل می‌شود (آدرس سرور + کلید، یا لینک یک‌لمسی)، با آپلود و دانلود در پس‌زمینه و Share از هر اپی.
-- **سرور MCP** برای Claude و Cursor.
-- **سرهم‌کن آفلاین** (صفحه HTML و اسکریپت Python) برای ساخت فایل اصلی از تکه‌هایی که مستقیم از تلگرام دانلود شده‌اند.
-- همه‌چیز روی پلن‌های رایگان Cloudflare و تلگرام بدون پریمیوم.
+**نسخهٔ 2.1.0 — تغییرات اصلی**
+- **سرور لینوکسی (جدید):** Bot API محلی تلگرام پشت Cloudflare Tunnel؛ هر فایل به‌صورت **یک سند تا ۲۰۰۰ مگابایت** ذخیره می‌شود. آپلود از لینک روی خود سرور انجام می‌شود. هیچ فایلی بیشتر از ۲۰ دقیقه روی سرور نمی‌ماند.
+- **رفع مشکلات:** دانلودهای بزرگ دیگر نصفه نمی‌مانند؛ ایجنت‌های هوش مصنوعی هم می‌توانند دانلود و آپلود کنند.
+- **پوشه‌ها:** پوشهٔ خالی، تغییر نام، انتقال و حذف پوشه.
+- **انتقال با انتخابگر پوشه:** مرور پوشه‌ها، رفتن به بالا، ساخت پوشهٔ جدید و «انتقال به اینجا».
+- **انتخاب چندتایی** فایل و پوشه با منوی «عملیات ▾» (انتخاب همه، انتقال، حذف).
+- **حذف با دو تأیید** و ویرایش مشخصات (نام، پوشه، نوع، توضیحات).
+- **اپ اندروید 2.1.0** (بومی): همهٔ قابلیت‌های بالا؛ روی نسخهٔ 2.0.x آپدیت می‌شود.
 
-راه‌اندازی: بخش «Deploy your own» بالا را دنبال کنید؛ بعد از دیپلوی صفحه `/setup` را باز کنید و کلید دسترسی و توکن ربات را وارد کنید.
+راه‌اندازی سرور: [`server/README.md`](server/README.md) · راهنمای ایجنت‌ها: [`AGENTS.md`](AGENTS.md)
+
+## License
+MIT

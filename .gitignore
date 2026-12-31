@@ -2,6 +2,8 @@
 .kspass
 *.jks
 d1.json
+.env
+tunnel.token
 android/build/
 node_modules/
 .wrangler/
